@@ -296,7 +296,7 @@ tr:last-child td { border-bottom: none; }
     color: var(--text-dark);
     outline: none;
     box-sizing: border-box;
-    transition: all 0.2s;
+    resize: none;
 }
 
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--primary); background: #ffffff; box-shadow: 0 0 0 3px var(--primary-light); }

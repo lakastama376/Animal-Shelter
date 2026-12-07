@@ -51,6 +51,90 @@ def get_rescue_file_url(file_id):
     token = obfuscate_file_id(file_id)
     return url_for('rescue_report_bp.media_proxy', file_id=token, _external=True)
 
+def resolve_raw_file_id(media_entry):
+    if not media_entry:
+        return ""
+    if '/media-proxy/' in media_entry:
+        try:
+            token = media_entry.split('/media-proxy/')[1].split('/')[0].split('?')[0]
+            actual_id = deobfuscate_file_id(token)
+            return actual_id or token
+        except Exception:
+            pass
+    if '/files/' in media_entry and '/view' in media_entry:
+        try:
+            return media_entry.split('/files/')[1].split('/')[0]
+        except Exception:
+            pass
+    return media_entry
+
+def create_pet_from_resolved_report(db, report_id, report_data):
+    if report_data.get('addedToPetManagement') and report_data.get('linkedPetId'):
+        return report_data.get('linkedPetId'), False
+
+    bucket_id = os.getenv('APPWRITE_BUCKET_ID')
+    project_id = os.getenv('APPWRITE_PROJECT_ID')
+    raw_media = report_data.get('media') or []
+    images_list = []
+    videos_list = []
+    for idx, entry in enumerate(raw_media):
+        file_id = resolve_raw_file_id(entry)
+        if not file_id:
+            continue
+        if file_id.startswith('http://') or file_id.startswith('https://'):
+            full_url = file_id
+        elif bucket_id and project_id:
+            full_url = f"https://sgp.cloud.appwrite.io/v1/storage/buckets/{bucket_id}/files/{file_id}/view?project={project_id}"
+        else:
+            full_url = get_rescue_file_url(file_id)
+        if idx == 3 or any(ext in file_id.lower() for ext in ['.mp4', '.mov', '.webm', '.avi']):
+            videos_list.append(full_url)
+        else:
+            images_list.append(full_url)
+
+    submitted_at = report_data.get('submittedAt')
+    if submitted_at and hasattr(submitted_at, 'strftime'):
+        rescue_date = submitted_at.strftime('%Y-%m-%d')
+    else:
+        rescue_date = datetime.now().strftime('%Y-%m-%d')
+
+    animal_type = (report_data.get('animalType') or 'Dog').strip().capitalize()
+    pet_name = f"Rescued {animal_type}\n#{report_id[:5].upper()}"
+    condition = (report_data.get('animalCondition') or '').strip()
+    location_text = (report_data.get('locationText') or 'Unknown location').strip()
+    rescue_desc = (report_data.get('description') or '').strip()
+    combined_description = f"Rescued from {location_text}. {rescue_desc}".strip()
+    pet_payload = {
+        "petName": pet_name,
+        "type": animal_type,
+        "breed": "N/A",
+        "age": "N/A",
+        "gender": "N/A",
+        "status": "Pending",
+        "deceasedDate": "",
+        "personality": [],
+        "compatibility": [],
+        "activityLevel": "Low",
+        "healthRecords": [condition] if condition else [],
+        "healthDescription": condition,
+        "vaccinationHistory": [],
+        "rescueDate": rescue_date,
+        "images": images_list,
+        "storyVideos": videos_list,
+        "description": combined_description,
+        "sourceRescueReportId": report_id,
+        "createdAt": firestore.SERVER_TIMESTAMP
+    }
+
+    _, new_pet_ref = db.collection('Pets').add(pet_payload)
+    new_pet_id = new_pet_ref.id
+    db.collection('RescueReports').document(report_id).update({
+        "addedToPetManagement": True,
+        "linkedPetId": new_pet_id,
+        "updatedAt": firestore.SERVER_TIMESTAMP
+    })
+    return new_pet_id, True
+
 def get_storage():
     client = Client()
     client.set_endpoint(os.getenv('APPWRITE_ENDPOINT'))
@@ -462,6 +546,17 @@ def update_status(report_id):
             user_name=admin_name
         )
 
+        created_pet_id = None
+        if new_status == 'Resolved' and not report_data.get('addedToPetManagement'):
+            created_pet_id, was_created = create_pet_from_resolved_report(db, report_id, report_data)
+            if was_created:
+                log_audit_event(
+                    action="Added Rescued Pet to Pet Management",
+                    details=f"Admin {admin_name} added resolved rescue report ({animal_type}) to Pet Management",
+                    user_id=admin_uid,
+                    user_name=admin_name
+                )
+
         if new_status != old_status and new_status in ['Dispatched', 'Resolved']:
             reporter_uid = report_data.get('reporterUid')
             reporter_email = None
@@ -497,7 +592,11 @@ def update_status(report_id):
                     args=(app_instance, reporter_email, subject, html_body)
                 ).start()
 
-        return jsonify({"status": "success", "message": "Rescue report status updated successfully."})
+        return jsonify({
+            "status": "success",
+            "message": "Rescue report status updated successfully." + (" Added to Pet Management as Pending." if created_pet_id else ""),
+            "petId": created_pet_id
+        })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
     

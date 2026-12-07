@@ -91,7 +91,7 @@
                                             <span>{{ pet.petName }}</span>
                                         </div>
                                     </td>
-                                    <td>{{ pet.breed if pet.breed else 'Unknown' }}</td>
+                                    <td>{{ pet.breed if pet.breed else 'N/A' }}</td>
                                     <td>{{ pet.age }}</td>
                                     <td>
                                         <span class="badge badge-{{ pet.gender | lower }}">
@@ -100,8 +100,7 @@
                                     </td>
                                     <td>{{ pet.rescueDate.strftime('%B %d, %Y') if pet.rescueDate.strftime is defined else pet.rescueDate }}</td>
                                     <td>
-                                        <span class="status-pill status-{{ pet.status | lower }}"></i>{{ pet.status }}
-                                        </span>
+                                        <span class="status-pill status-{{ pet.status | lower }}">{{ pet.status }}</span>
                                         {% if pet.status == 'Deceased' and pet.deceasedDate %}
                                             <div style="font-size: 11px; color: #888; margin-top: 2px;">
                                                 Died: {{ pet.deceasedDate.strftime('%B %d, %Y') if pet.deceasedDate.strftime is defined else pet.deceasedDate }}
@@ -309,12 +308,63 @@
     const deletedVideosSet = new Set();
     let vaccineEntries = [];
 
+    function normalizeUnknownToNA(val) {
+        if (!val) return 'N/A';
+        return String(val).trim().toLowerCase() === 'unknown' ? 'N/A' : val;
+    }
+
+    function applyTableDisplayFormatting() {
+        const rows = document.querySelectorAll('#petTableBody tr');
+        rows.forEach(row => {
+            if (row.children.length < 5) return;
+            const nameSpan = row.children[0].querySelector('.animal-cell span');
+            if (nameSpan) {
+                const rawText = nameSpan.textContent || '';
+                const hashIndex = rawText.indexOf('#');
+                if (hashIndex > 0) {
+                    const mainPart = rawText.slice(0, hashIndex).trim();
+                    const codePart = rawText.slice(hashIndex).trim();
+                    nameSpan.innerHTML = `${mainPart}<br><span style="font-size: 0.82em; color: #64748b;">${codePart}</span>`;
+                } else if (rawText.includes('\n')) {
+                    nameSpan.innerHTML = rawText.replace(/\n/g, '<br>');
+                }
+            }
+
+            const breedCell = row.children[1];
+            if (breedCell) {
+                breedCell.textContent = normalizeUnknownToNA(breedCell.textContent);
+            }
+            const ageCell = row.children[2];
+            if (ageCell) {
+                ageCell.textContent = normalizeUnknownToNA(ageCell.textContent);
+            }
+            const genderBadge = row.children[3] ? row.children[3].querySelector('.badge') : null;
+            if (genderBadge) {
+                const normalizedGender = normalizeUnknownToNA(genderBadge.textContent);
+                genderBadge.textContent = normalizedGender;
+                if (normalizedGender === 'N/A') {
+                    genderBadge.className = 'badge badge-na';
+                }
+            }
+        });
+    }
+
+    function formatDateForInput(rawDate) {
+        if (!rawDate) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate;
+        const parsed = new Date(rawDate);
+        if (isNaN(parsed.getTime())) return '';
+        const year = parsed.getFullYear();
+        const month = String(parsed.getMonth() + 1).padStart(2, '0');
+        const day = String(parsed.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    }
+
     function toggleDeceasedDateField() {
         const statusEl = document.getElementById('status');
         const rowEl = document.getElementById('deceasedDateRow');
         const inputEl = document.getElementById('deceasedDate');
         if (!statusEl || !rowEl || !inputEl) return;
-
         const isDeceased = statusEl.value === 'Deceased';
         rowEl.style.display = isDeceased ? 'grid' : 'none';
         inputEl.required = isDeceased;
@@ -327,14 +377,12 @@
         const modal = document.getElementById('petModal');
         const form = document.getElementById('petForm');
         modal.style.display = 'flex';
-        
         personalityTraitsSet.clear();
         compatibilitySet.clear();
         healthRecordsSet.clear();
         deletedImagesSet.clear();
         deletedVideosSet.clear();
         vaccineEntries = [];
-        
         document.getElementById('deletedImagesString').value = '';
         document.getElementById('deletedVideosString').value = '';
         document.getElementById('healthDescription').value = '';
@@ -343,18 +391,17 @@
         document.getElementById('existingVideosContainer').innerHTML = '';
         document.getElementById('savedImagesHeading').style.display = 'none';
         document.getElementById('savedVideosHeading').style.display = 'none';
-        
         form.reset();
         renderPillTags('personalityContainer', personalityTraitsSet, 'personalityInput');
         renderPillTags('compatibilityContainer', compatibilitySet, 'compatibilityInput');
         renderPillTags('healthRecordsContainer', healthRecordsSet, 'healthRecordsInput');
         renderVaccineList();
         toggleDeceasedDateField();
-        
+
         if (mode === 'add') {
             document.getElementById('modalTitle').innerText = 'Add New Pet Record';
             document.getElementById('petId').value = '';
-            form.action = "{{ url_for('pet_management_bp.add_pet') }}";
+            form.action = "/pet-management/add";
         }
     }
 
@@ -366,7 +413,6 @@
         const nameInput = document.getElementById('vaxName');
         const givenInput = document.getElementById('vaxGiven');
         const dueInput = document.getElementById('vaxDue');
-
         const name = nameInput.value.trim();
         const given = givenInput.value.trim();
         const due = dueInput.value.trim();
@@ -388,7 +434,6 @@
     function renderVaccineList() {
         const container = document.getElementById('vaccineListContainer');
         container.innerHTML = '';
-        
         vaccineEntries.forEach((vax, index) => {
             const item = document.createElement('div');
             item.className = 'vaccine-item';
@@ -406,13 +451,11 @@
             `;
             container.appendChild(item);
         });
-
         document.getElementById('vaccinationHistoryString').value = JSON.stringify(vaccineEntries);
     }
 
     let currentPage = 1;
     const itemsPerPage = 10;
-
     function filterTable() {
         const query = document.getElementById('tableSearch').value.toLowerCase();
         let rows = Array.from(document.querySelectorAll('#petTableBody tr')).filter(r => r.children.length > 1);
@@ -431,7 +474,6 @@
             const name = row.getAttribute('data-name');
             const breed = row.getAttribute('data-breed');
             const vaccinesRaw = row.getAttribute('data-vaccines');
-            
             let matchesStatus = true;
             if (currentTabStatus === 'VaccineDue') {
                 let hasDueSoonOrOverdue = false;
@@ -443,7 +485,7 @@
                         if (isNaN(dueDate.getTime())) return false;
                         const diffTime = dueDate - today;
                         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                        return diffDays <= 30; 
+                        return diffDays <= 30;
                     });
                 } catch (err) {
                     hasDueSoonOrOverdue = false;
@@ -461,7 +503,6 @@
         const totalItems = visibleRows.length;
         const totalPages = Math.ceil(totalItems / itemsPerPage) || 1;
         if (currentPage > totalPages) currentPage = 1;
-
         const start = (currentPage - 1) * itemsPerPage;
         const end = start + itemsPerPage;
         const pageRows = visibleRows.slice(start, end);
@@ -475,7 +516,6 @@
     function renderPagination(totalPages) {
         const container = document.getElementById('pageControls');
         container.innerHTML = '';
-
         if (totalPages <= 1) return;
         container.appendChild(createPgBtn('<i class="fa-solid fa-angles-left"></i>', 1, currentPage === 1));
         container.appendChild(createPgBtn('<i class="fa-solid fa-chevron-left"></i>', currentPage - 1, currentPage === 1));
@@ -506,13 +546,9 @@
         document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
         element.classList.add('active');
         currentTabStatus = status;
-        currentPage = 1; 
+        currentPage = 1;
         filterTable();
     }
-
-    document.addEventListener('DOMContentLoaded', function() {
-        filterTable();
-    });
 
     function registerPillInputListener(inputId, containerId, targetSet) {
         const input = document.getElementById(inputId);
@@ -520,7 +556,7 @@
             if (e.key === 'Enter') {
                 e.preventDefault();
                 const value = this.value.trim();
-                if(value && !targetSet.has(value)) {
+                if (value && !targetSet.has(value)) {
                     targetSet.add(value);
                     renderPillTags(containerId, targetSet, inputId);
                     this.value = '';
@@ -548,7 +584,6 @@
     function renderPillTags(containerId, targetSet, inputId) {
         const container = document.getElementById(containerId);
         const input = document.getElementById(inputId);
-        
         container.innerHTML = '';
         targetSet.forEach(tag => {
             const pill = document.createElement('span');
@@ -566,8 +601,7 @@
     registerPillInputListener('personalityInput', 'personalityContainer', personalityTraitsSet);
     registerPillInputListener('compatibilityInput', 'compatibilityContainer', compatibilitySet);
     registerPillInputListener('healthRecordsInput', 'healthRecordsContainer', healthRecordsSet);
-
-    document.getElementById('petForm').addEventListener('submit', function(e) {
+    document.getElementById('petForm').addEventListener('submit', function() {
         syncPillsToHiddenInputs();
     });
 
@@ -581,27 +615,28 @@
                 document.getElementById('petForm').action = "/pet-management/update";
                 document.getElementById('petName').value = data.petName || '';
                 document.getElementById('type').value = data.type || '';
-                document.getElementById('breed').value = data.breed || '';
-                document.getElementById('age').value = data.age || '';
-                document.getElementById('gender').value = data.gender || '';
-                document.getElementById('status').value = data.status || '';
+                document.getElementById('breed').value = normalizeUnknownToNA(data.breed);
+                document.getElementById('age').value = normalizeUnknownToNA(data.age);
+                const normalizedGender = normalizeUnknownToNA(data.gender);
+                document.getElementById('gender').value = (normalizedGender === 'Male' || normalizedGender === 'Female') ? normalizedGender : '';
+                document.getElementById('status').value = data.status || 'Pending';
                 toggleDeceasedDateField();
-                document.getElementById('deceasedDate').value = data.deceasedDate || '';
+                document.getElementById('deceasedDate').value = formatDateForInput(data.deceasedDate);
                 document.getElementById('activityLevel').value = data.activityLevel || 'Medium';
-                document.getElementById('rescueDate').value = data.rescueDate || '';
+                document.getElementById('rescueDate').value = formatDateForInput(data.rescueDate);
                 document.getElementById('description').value = data.description || '';
                 document.getElementById('healthDescription').value = data.healthDescription || '';
-                
-                if(data.personality) {
+
+                if (data.personality) {
                     data.personality.forEach(t => personalityTraitsSet.add(t));
                 }
-                if(data.compatibility) {
+                if (data.compatibility) {
                     data.compatibility.forEach(c => compatibilitySet.add(c));
                 }
-                if(data.healthRecords) {
+                if (data.healthRecords) {
                     data.healthRecords.forEach(h => healthRecordsSet.add(h));
                 }
-                if(data.vaccinationHistory) {
+                if (data.vaccinationHistory) {
                     vaccineEntries = Array.isArray(data.vaccinationHistory) ? data.vaccinationHistory : [];
                 }
 
@@ -626,13 +661,14 @@
                             deletedImagesSet.add(imgUrl);
                             document.getElementById('deletedImagesString').value = Array.from(deletedImagesSet).join('|||');
                             wrapper.remove();
-                            if(imgContainer.children.length === 0) {
+                            if (imgContainer.children.length === 0) {
                                 document.getElementById('savedImagesHeading').style.display = 'none';
                             }
                         };
                         imgContainer.appendChild(wrapper);
                     });
                 }
+
                 const videoContainer = document.getElementById('existingVideosContainer');
                 if (data.storyVideos && data.storyVideos.length > 0) {
                     document.getElementById('savedVideosHeading').style.display = 'block';
@@ -649,7 +685,7 @@
                             deletedVideosSet.add(vidUrl);
                             document.getElementById('deletedVideosString').value = Array.from(deletedVideosSet).join('|||');
                             wrapper.remove();
-                            if(videoContainer.children.length === 0) {
+                            if (videoContainer.children.length === 0) {
                                 document.getElementById('savedVideosHeading').style.display = 'none';
                             }
                         };
@@ -660,7 +696,7 @@
     }
 
     function deletePetRecord(id) {
-        if(confirm("Are you sure you want to completely remove this animal record?")) {
+        if (confirm("Are you sure you want to completely remove this animal record?")) {
             window.location.href = `/pet-management/delete/${id}`;
         }
     }
@@ -678,9 +714,8 @@
                 setTimeout(() => alert.remove(), 500);
             }, 3000);
         });
-    });
 
-    document.addEventListener('DOMContentLoaded', function() {
+        applyTableDisplayFormatting();
         filterTable();
         updateVaccineDueBadgeCount();
     });
