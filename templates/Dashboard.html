@@ -239,21 +239,30 @@
     <!--Logs Modal-->
     <div id="auditLogModal" class="modal-overlay">
       <div class="modal-container">
-        <div class="modal-header">
-          <div class="modal-options">
-            <h2>
+        <div class="modal-header" style="gap: 12px; flex-wrap: wrap;">
+          <div class="modal-options" style="display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0;">
+            <h2 style="white-space: nowrap; margin: 0;">
               <i class="fa-solid fa-clock-rotate-left modal-icon-primary"></i>Audit Logs
             </h2>
             <select id="auditLogModeSelect" class="audit-mode-select">
               <option value="view">View</option>
               <option value="delete">Delete</option>
             </select>
+            {% if audit_logs %}
+              <div class="audit-search-bar" style="position: relative; flex: 1; max-width: 320px; min-width: 180px;">
+                <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #94a3b8; font-size: 12px; pointer-events: none;"></i>
+                <input type="text" id="auditLogSearch" placeholder="Search logs..." autocomplete="off"
+                  style="width: 100%; padding: 7px 30px 7px 32px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; box-sizing: border-box;">
+                <button type="button" id="clearAuditLogSearchBtn" title="Clear search"
+                  style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: #64748b; cursor: pointer; font-size: 14px;">&times;</button>
+              </div>
+            {% endif %}
           </div>
           <button type="button" id="closeAuditModalBtn" class="modal-close-btn">&times;</button>
         </div>
         <div class="modal-body">
           {% if audit_logs %}
-            <div class="audit-log-list">
+            <div class="audit-log-list" id="auditLogInitialList">
               {% for log in audit_logs %}
                 <div class="audit-log-item" id="audit-log-{{ log.id }}">
                   <div class="audit-log-main">
@@ -277,6 +286,8 @@
                 </div>
               {% endfor %}
             </div>
+            <div class="audit-log-list" id="auditLogSearchResults" style="display: none;"></div>
+            <p id="auditLogNoResults" class="no-logs-msg" style="display: none;">No matching audit logs found.</p>
           {% else %}
             <p class="no-logs-msg">No audit logs available.</p>
           {% endif %}
@@ -544,6 +555,7 @@
       yearSelect.addEventListener('change', updateBarChart);
       rangeSelect.addEventListener('change', updateBarChart);
     }
+    
     // Donation Revenue
     const lineCtx = document.getElementById('donationRevenueChart');
       if (lineCtx) {
@@ -678,10 +690,134 @@
     }
 
   // Logs Modal
-  const openModalBtn = document.getElementById('openAuditModalBtn');
+    const openModalBtn = document.getElementById('openAuditModalBtn');
     const closeModalBtn = document.getElementById('closeAuditModalBtn');
     const modal = document.getElementById('auditLogModal');
     const modeSelect = document.getElementById('auditLogModeSelect');
+    const searchInput = document.getElementById('auditLogSearch');
+    const clearSearchBtn = document.getElementById('clearAuditLogSearchBtn');
+    const initialListEl = document.getElementById('auditLogInitialList');
+    const searchResultsEl = document.getElementById('auditLogSearchResults');
+    const noResultsEl = document.getElementById('auditLogNoResults');
+    let searchTimer = null;
+
+    const escapeHtml = (str) => String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const attachDeleteHandler = (btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const logId = btn.getAttribute('data-id');
+        if (!logId) return;
+
+        if (confirm('Are you sure you want to delete this log entry?')) {
+          try {
+            const response = await fetch(`/api/audit-logs/${logId}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' }
+            });
+            const result = await response.json();
+
+            if (result.success) {
+              document.querySelectorAll(`#audit-log-${logId}`).forEach(el => el.remove());
+
+              const previewElement = document.querySelector(`[data-log-id="${logId}"]`);
+              if (previewElement) previewElement.remove();
+            } else {
+              alert(result.message || 'Failed to delete log.');
+            }
+          } catch (err) {
+            console.error('Error deleting audit log:', err);
+            alert('An error occurred while deleting the log.');
+          }
+        }
+      });
+    };
+
+    const renderSearchResults = (logs) => {
+      if (!searchResultsEl) return;
+      const isDeleteMode = modeSelect && modeSelect.value === 'delete';
+      searchResultsEl.innerHTML = '';
+
+      logs.forEach(log => {
+        const item = document.createElement('div');
+        item.className = 'audit-log-item';
+        item.id = `audit-log-${log.id}`;
+        item.innerHTML = `
+          <div class="audit-log-main">
+            <span class="audit-dot"></span>
+            <div>
+              <strong class="audit-action">${escapeHtml(log.action)}:</strong>
+              <span class="audit-details">${escapeHtml(log.details)}</span>
+              ${log.is_default ? '<span class="badge-default">Default</span>' : ''}
+            </div>
+          </div>
+          <div class="audit-log-right">
+            <span class="audit-timestamp">${escapeHtml(log.timestamp)}</span>
+            ${!log.is_default ? `
+              <button type="button" class="delete-audit-btn" data-id="${escapeHtml(log.id)}" title="Delete log" style="display: ${isDeleteMode ? 'inline-flex' : 'none'};">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            ` : ''}
+          </div>
+        `;
+        const delBtn = item.querySelector('.delete-audit-btn');
+        if (delBtn) attachDeleteHandler(delBtn);
+        searchResultsEl.appendChild(item);
+      });
+    };
+
+    const runAuditSearch = async () => {
+      const query = (searchInput ? searchInput.value : '').trim();
+      if (clearSearchBtn) {
+        clearSearchBtn.style.display = query ? 'inline-flex' : 'none';
+      }
+
+      if (!query) {
+        if (searchResultsEl) {
+          searchResultsEl.style.display = 'none';
+          searchResultsEl.innerHTML = '';
+        }
+        if (initialListEl) initialListEl.style.display = '';
+        if (noResultsEl) noResultsEl.style.display = 'none';
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/audit-logs/search?q=${encodeURIComponent(query)}`);
+        const data = await res.json();
+        const logs = (data && data.success && Array.isArray(data.logs)) ? data.logs : [];
+
+        if (initialListEl) initialListEl.style.display = 'none';
+        if (searchResultsEl) {
+          renderSearchResults(logs);
+          searchResultsEl.style.display = logs.length > 0 ? '' : 'none';
+        }
+        if (noResultsEl) {
+          noResultsEl.style.display = logs.length === 0 ? 'block' : 'none';
+        }
+      } catch (err) {
+        console.error('Error searching audit logs:', err);
+      }
+    };
+
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(runAuditSearch, 150);
+      });
+    }
+
+    if (clearSearchBtn && searchInput) {
+      clearSearchBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        runAuditSearch();
+        searchInput.focus();
+      });
+    }
 
     if (modeSelect) {
       modeSelect.addEventListener('change', (e) => {
@@ -698,11 +834,26 @@
         modal.classList.add('active');
         document.body.style.overflow = 'hidden';
 
+        if (searchInput) {
+          searchInput.value = '';
+        }
+        if (searchResultsEl) {
+          searchResultsEl.style.display = 'none';
+          searchResultsEl.innerHTML = '';
+        }
+        if (initialListEl) initialListEl.style.display = '';
+        if (noResultsEl) noResultsEl.style.display = 'none';
+        if (clearSearchBtn) clearSearchBtn.style.display = 'none';
+
         if (modeSelect) {
           modeSelect.value = 'view';
           document.querySelectorAll('.delete-audit-btn').forEach(btn => {
             btn.style.display = 'none';
           });
+        }
+
+        if (searchInput) {
+          setTimeout(() => searchInput.focus(), 50);
         }
       });
 
@@ -729,36 +880,7 @@
     }
 
     // Delete Logs
-    document.querySelectorAll('.delete-audit-btn').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const logId = btn.getAttribute('data-id');
-        if (!logId) return;
-
-        if (confirm('Are you sure you want to delete this log entry?')) {
-          try {
-            const response = await fetch(`/api/audit-logs/${logId}`, {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' }
-            });
-            const result = await response.json();
-
-            if (result.success) {
-              const logElement = document.getElementById(`audit-log-${logId}`);
-              if (logElement) logElement.remove();
-
-              const previewElement = document.querySelector(`[data-log-id="${logId}"]`);
-              if (previewElement) previewElement.remove();
-            } else {
-              alert(result.message || 'Failed to delete log.');
-            }
-          } catch (err) {
-            console.error('Error deleting audit log:', err);
-            alert('An error occurred while deleting the log.');
-          }
-        }
-      });
-    });
+    document.querySelectorAll('#auditLogInitialList .delete-audit-btn').forEach(attachDeleteHandler);
   });
   function updateURLParams(year, range) {
     const url = new URL(window.location);

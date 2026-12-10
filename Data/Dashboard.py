@@ -411,6 +411,81 @@ def dashboard_view():
             recent_conversations=conversations[:2]
         )
 
+@dashboard_bp.route('/api/audit-logs/search', methods=['GET'])
+@auth_required
+def search_audit_logs():
+    db = firestore.client()
+    user_data = session.get('user', {})
+    uid = user_data.get('uid') or user_data.get('user_id')
+    user_doc = db.collection('Users').document(uid).get()
+    user_info = user_doc.to_dict() if user_doc.exists else {}
+    role = user_info.get('role', 'user').lower()
+    is_admin = role == 'admin' or user_data.get('role') == 'admin'
+
+    if not is_admin:
+        return jsonify({'success': False, 'message': 'Unauthorized access'}), 403
+
+    q = (request.args.get('q') or '').strip().lower()
+    if not q:
+        return jsonify({'success': True, 'logs': []}), 200
+
+    try:
+        logs_docs = db.collection('AuditLogs').order_by('timestamp', direction=firestore.Query.DESCENDING).stream()
+        matched_logs = []
+
+        for log in logs_docs:
+            l_data = log.to_dict()
+            action = str(l_data.get('action') or l_data.get('event', 'Activity'))
+            details = str(l_data.get('details') or l_data.get('description', ''))
+            user_name = str(l_data.get('userName') or '')
+
+            ts = l_data.get('timestamp') or l_data.get('createdAt')
+            time_str = ''
+            searchable_dates = ''
+
+            if ts:
+                local_dt = None
+                if hasattr(ts, 'strftime'):
+                    local_dt = ts + timedelta(hours=8)
+                elif isinstance(ts, str):
+                    try:
+                        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                        local_dt = dt + timedelta(hours=8)
+                    except (ValueError, TypeError):
+                        time_str = ts
+                        searchable_dates = ts
+
+                if local_dt:
+                    time_str = local_dt.strftime('%b %d, %I:%M %p')
+                    searchable_dates = " ".join([
+                        time_str,
+                        local_dt.strftime('%B %d, %Y'),
+                        local_dt.strftime('%b %d, %Y'),
+                        local_dt.strftime('%Y-%m-%d'),
+                        local_dt.strftime('%m/%d/%Y'),
+                        local_dt.strftime('%d %B %Y'),
+                        local_dt.strftime('%d %b %Y'),
+                        f"{local_dt.strftime('%B')} {local_dt.day}",
+                        f"{local_dt.strftime('%b')} {local_dt.day}",
+                    ])
+
+            searchable = f"{action} {details} {user_name} {searchable_dates}".lower()
+            if q in searchable:
+                matched_logs.append({
+                    'id': log.id,
+                    'action': action,
+                    'details': details,
+                    'timestamp': time_str,
+                    'is_default': bool(l_data.get('is_default', False) or l_data.get('isSystem', False))
+                })
+                if len(matched_logs) >= 50:
+                    break
+
+        return jsonify({'success': True, 'logs': matched_logs}), 200
+    except Exception as e:
+        print(f"Error searching audit logs: {e}")
+        return jsonify({'success': False, 'message': str(e)}), 500
+
 # Delete Logs
 @dashboard_bp.route('/api/audit-logs/<log_id>', methods=['DELETE'])
 @auth_required
